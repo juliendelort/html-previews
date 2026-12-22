@@ -1,0 +1,67 @@
+name: Expire old preview pages
+
+# Daily: move pages unchanged for 30 days into _unpublished/ (not served by GitHub Pages).
+# Manual runs default to a dry run that only lists what would move.
+on:
+  schedule:
+    - cron: '17 10 * * *' # every day at 10:17 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: only list what would move'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write # commit and push the moves
+  pages: write # check the Pages build and request one if the push did not start it
+
+concurrency:
+  group: expire-pages
+  cancel-in-progress: false
+
+jobs:
+  expire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # page ages come from the git history
+
+      - name: Find (and move) expired pages
+        id: expire
+        env:
+          MAX_AGE_DAYS: '30'
+          DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'true' || 'false' }}
+        run: bash .github/scripts/expire-pages.sh
+
+      - name: Commit and push
+        id: push
+        if: steps.expire.outputs.moved != ''
+        env:
+          MOVED: ${{ steps.expire.outputs.moved }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "Unpublish pages unchanged for 30 days" -m "Moved to _unpublished/: $MOVED"
+          for attempt in 1 2 3; do
+            git push origin HEAD:main && break
+            [ "$attempt" = 3 ] && exit 1
+            git pull -q --rebase origin main
+          done
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Make sure GitHub Pages rebuilds
+        if: steps.push.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.push.outputs.sha }}
+        run: |
+          latest() { gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest" --jq '.commit + " " + .status'; }
+          for i in $(seq 1 18); do
+            read -r commit status < <(latest)
+            if [ "$commit" = "$SHA" ]; then echo "Pages build for $SHA started by the push: $status"; exit 0; fi
+            sleep 10
+          done
+          echo "No Pages build for $SHA after 3 minutes: requesting one."
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" --jq '.status'

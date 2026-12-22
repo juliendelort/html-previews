@@ -1,0 +1,2 @@
+# Pages listed here are never unpublished by the daily expiry workflow.
+# One page per line, as it appears at the top of the repo: a file (my-page.html) or a folder (my-page).

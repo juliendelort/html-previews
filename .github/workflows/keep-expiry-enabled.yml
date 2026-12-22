@@ -1,0 +1,30 @@
+name: Keep page expiry enabled
+
+# GitHub disables scheduled workflows in a public repo after 60 days without activity.
+# Every push to main turns the daily expiry workflow back on if it is disabled.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  actions: write # read the workflow state and enable it
+
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-enable the daily expiry workflow if it is disabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: expire-pages.yml
+        run: |
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW"
+          state="$(gh api "$url" --jq .state)"
+          echo "$WORKFLOW is $state"
+          case "$state" in
+            active) ;;
+            disabled_*)
+              gh api -X PUT "$url/enable"
+              echo "$WORKFLOW is now $(gh api "$url" --jq .state)"
+              ;;
+          esac
